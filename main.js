@@ -37,6 +37,9 @@ import { uploadFile } from './src/api.js';
 import { workPreferences, mentionedServers, mcpListNote, serverBrief, wantsBrowser, BROWSER_SERVERS } from './src/pseudo.js';
 import { discoverMcpServers, discoverSkills, autoSkills, skillIndex } from './src/discover.js';
 import { newSid, createdToday, DAILY_LIMIT } from './src/chats.js';
+import { phoneResumeText } from './src/gateway/fschats.js';
+import { createPhoneLink } from './src/phonelink.js';
+import { qrLines } from './src/qr.js';
 import { sortedModelIds } from './src/models-order.js';
 import { FALLBACK_AGENTS } from './src/agents-table.js';
 import { stripEditorContext } from './src/editor-context.js';
@@ -445,7 +448,7 @@ function copyToClipboard(text) {
 
 // ── Complétion ────────────────────────────────────────────────────────────────
 const SLASH = ['/help', '/new', '/clear', '/status', '/model ', '/mode ', '/cd ', '/read ', '/web', '/copy', '/undo',
-  '/continue', '/navigateur ', '/doctor', '/vscode', '/projet ', '/rewind', '/changes ', '/plan ', '/messages ', '/usage', '/image', '/import ', '/intent ', '/init', '/fr-project ', '/run ', '/code ', '/hint ', '/auto ', '/context', '/quota', '/compact ', '/autocompact ', '/threshold ', '/retry ', '/compare ', '/duel ',
+  '/continue', '/navigateur ', '/doctor', '/vscode', '/projet ', '/rewind', '/changes ', '/plan ', '/messages ', '/usage', '/telephone', '/image', '/import ', '/intent ', '/init', '/fr-project ', '/run ', '/code ', '/hint ', '/auto ', '/context', '/quota', '/compact ', '/autocompact ', '/threshold ', '/retry ', '/compare ', '/duel ',
   '/sound', '/eco', '/plus-tard ', '/goal ', '/bug', '/remember ', '/forget ', '/memory', '/preprompt ', '/profil ', '/skills', '/skill ', '/project ', '/tree ', '/index', '/history ', '/jobs ', '/feedback ', '/search ', '/fetch ', '/mcp ', '/permissions ', '/target ', '/team ', '/teammode ', '/chats', '/clean', '/workers ', '/parallel ', '/engine ', '/resume', '/rename ', '/effort ', '/export ', '/btw ', '/webhook ', '/sessions', '/theme ', '/think', '/steps ', '/tools', '/id', '/save', '/nouveautes', '/conversations', '/quit'];
 
 function pathCandidates(frag, dirsOnly = false) {
@@ -539,6 +542,8 @@ const input = opts.stdio ? new StdioInput({ startBusy: true }) : createInput({
 });
 
 let busy = false, turnAbort = null;
+let phoneApprovals = false, phoneAnswered = false;      // /telephone autoriser : le téléphone peut valider (cette séance seulement, jamais enregistré) · une réponse vient d'y être donnée
+let phonePlain = false, phoneMode = null;           // message venu du téléphone (traité comme un simple message) · mode de permissions d'avant
 // /plus-tard : demandes programmées (barre du bas : ⏰ heure). Envoi quand aucune réponse n'est en cours, comme si on l'avait tapée.
 const SCHEDULED = createScheduler({
   run: text => runInput(text),
@@ -547,7 +552,8 @@ const SCHEDULED = createScheduler({
   onFire: it => println(c.accent(`\n  ⏰ envoi programmé (${hhmm(new Date())}) : `) + c.dim('« ' + it.text.replace(/\s+/g, ' ').slice(0, 80) + ' »')),
 });
 let holdInput = !!opts.stdio;                                          // démarrage du panneau : la file reste fermée jusqu'à la confiance du dossier
-const ask = query => input.askLine(query);
+// refus donné depuis le téléphone : la question « raison / alternative » qui suit n'attend pas de saisie sur le PC
+const ask = query => { if (phoneAnswered && /raison \/ alternative/.test(String(query))) { phoneAnswered = false; return Promise.resolve(''); } return input.askLine(query); };
 const refreshStatus = () => input.setStatus({ model: modelName(), mode: cfg.mode, cwd: S.cwd, ctx: S.ctxPercent, budget: S.budget ? S.budget.left : null, goal: S.goal ? { condition: S.goal.condition, iterations: S.goal.iterations, paused: !!S.goal.paused, max: GOAL_MAX_TURNS } : null, scheduled: SCHEDULED.next() ? SCHEDULED.next().at.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) + (SCHEDULED.list().length > 1 ? ` +${SCHEDULED.list().length - 1}` : '') : null, ...(opts.stdio ? { modelId: S.agentId, chatId: S.chatId || null, title: S.title || '', project: S.projectName !== undefined ? S.projectName : (cfg.fsProject && cfg.fsProject.name ? cfg.fsProject.name : ''), target: S.targetDir || '' } : {}) });
 const refreshPrompt = () => { input.setPrompt(promptStr()); refreshStatus(); };
 // contexte et budget relus PENDANT la réponse (après chaque étape) : la barre du bas bouge en direct, au plus 2 fois par seconde
@@ -662,7 +668,7 @@ const COMMANDS = (() => {
     });
   }
   for (const [name, desc] of [['/exit', 'quitter'], ['/id', 'identifiant de la conversation'], ['/save', 'sauvegarder la session'], ['/clear', 'effacer l\'écran'],
-    ['/conversations', 'choisir une conversation ou un projet (comme /resume)'], ['/nouveautes', 'quoi de neuf dans FS-CLI']])
+    ['/conversations', 'choisir une conversation ou un projet (comme /resume)'], ['/telephone', 'piloter cette discussion depuis ton téléphone : lien + QR par tunnel gratuit · stop · oublier · statut · code'], ['/nouveautes', 'quoi de neuf dans FS-CLI']])
     if (!seen.has(name)) seen.set(name, { name, usage: name, desc });
   return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name));
 })();
@@ -962,6 +968,8 @@ async function command(line) {
       return println(c.green('  ✓ ') + `conversation renommée : ${t}`);
     }
     case '/id': return println(c.dim('  ' + (S.chatId || 'aucune conversation')));
+    case '/telephone': case '/phone': return telephoneCommand(arg);
+      // (suite : telephoneCommand)
     case '/save': saveSession(); return println(c.green('  ✓ session sauvegardée') + c.dim(' (auto à chaque échange)'));
     case '/new':
       setProjectOnce(undefined); S.projectName = projectRun ? projectRun.name : undefined;   // --projet vaut pour toute l'exécution
@@ -1636,6 +1644,7 @@ async function onlyAFolder(t) {
 }
 
 async function handleInput(text) {
+  const plain = phonePlain; phonePlain = false; // message du téléphone : jamais une commande, un « ! » ni une intention : juste un message de discussion
   busy = true; input.setBusy(true);
   try {
     const t = text.trim();
@@ -1644,13 +1653,13 @@ async function handleInput(text) {
     const own = stripEditorContext(t).trim(), editorCtx = t.slice(0, t.length - own.length);
     const knownCmd = name => SLASH.some(x => x.trim() === name) || COMMANDS.some(x => x.name === name)
       || loadCustomCommands(S.cwd).some(x => '/' + x.name === name.toLowerCase()) || discoverSkills(S.cwd).some(x => '/' + x.name.toLowerCase() === name.toLowerCase());
-    if (isSlashCommand(t, { win: IS_WIN, known: knownCmd })) await command(t);   // Mac/Linux : « /Users/moi/app plante » est un message, pas une commande
-    else if (!t.includes('\n') && t.startsWith('!')) await direct(t.slice(1));
-    else if (!own.includes('\n') && /^#\s*\S/.test(own) && !/^##/.test(own)) await command('/remember ' + own.replace(/^#\s*/, ''));   // « # info » : retenue en mémoire (comme Claude Code)
-    else if (!opts.print && own && await onlyAFolder(own)) return;  // message = juste un chemin de dossier : on demande ce qu'il faut en faire
-    else if (own && (cfg.intents !== false || /PLAYWRIGHT_MCP_EXTENSION_TOKEN/.test(own)) && await naturalIntent(own, editorCtx)) return;   // un jeton collé ne part jamais au modèle
+    if (!plain && isSlashCommand(t, { win: IS_WIN, known: knownCmd })) await command(t);   // Mac/Linux : « /Users/moi/app plante » est un message, pas une commande
+    else if (!plain && !t.includes('\n') && t.startsWith('!')) await direct(t.slice(1));
+    else if (!plain && !own.includes('\n') && /^#\s*\S/.test(own) && !/^##/.test(own)) await command('/remember ' + own.replace(/^#\s*/, ''));   // « # info » : retenue en mémoire (comme Claude Code)
+    else if (!plain && !opts.print && own && await onlyAFolder(own)) return;  // message = juste un chemin de dossier : on demande ce qu'il faut en faire
+    else if (!plain && own && (cfg.intents !== false || /PLAYWRIGHT_MCP_EXTENSION_TOKEN/.test(own)) && await naturalIntent(own, editorCtx)) return;   // un jeton collé ne part jamais au modèle
     else {
-      if (cfg.intents !== false && cfg.engine === 'native') {     // le modèle n'a pas d'accès web : une URL citée est lue et jointe
+      if (!plain && cfg.intents !== false && cfg.engine === 'native') {     // le modèle n'a pas d'accès web : une URL citée est lue et jointe
         const own = stripEditorContext(t).replace(/```[\s\S]*?```/g, ' ').slice(0, 600);   // pas le code sélectionné ni un log collé
         if (!wantsBrowser(own)) for (const u of urlsIn(own)) if (!alreadySent('url', u)) await extraCommand('/fetch', u + ' --auto', extraEnv());   // « va sur … dans le navigateur » : c'est le navigateur qui ira, pas un téléchargement
       }
@@ -1745,6 +1754,63 @@ async function schedule(arg) {
   println(c.dim('    Laisse FS-CLI ouvert et le PC allumé (pas en veille) jusque-là · /plus-tard pour la liste · /plus-tard annuler'));
 }
 
+/** /telephone [stop | oublier | statut | code] : lien + QR pour piloter cette discussion depuis le téléphone (tunnel Cloudflare gratuit) */
+async function telephoneCommand(arg) {
+  const sub = String(arg || '').trim().toLowerCase();
+  const indent = s => s.split('\n').map(l => (l ? '  ' + l : l)).join('\n');
+  if (sub === 'code') return println(indent(phoneResumeText({ chatId: S.chatId, project: S.projectName })));
+  if (['stop', 'arreter', 'arrêter', 'off'].includes(sub)) {
+    if (!phone.running) return println(c.dim('  lien téléphone déjà arrêté'));
+    await phone.stop();
+    return println(c.green('  ✓ ') + 'lien téléphone arrêté : le tunnel est coupé, plus rien n\'est joignable depuis Internet');
+  }
+  if (['oublier', 'forget'].includes(sub)) {
+    const had = await phone.forget();
+    return println(had ? c.green('  ✓ ') + 'téléphones oubliés : leur accès est révoqué (il faudra scanner un nouveau QR code)' : c.dim('  aucun téléphone mémorisé'));
+  }
+  if (['autoriser', 'valider', 'allow'].includes(sub)) {
+    phoneApprovals = true;
+    println(c.green('  ✓ ') + 'le téléphone peut maintenant AUTORISER ou REFUSER les écritures et commandes qu\'il a demandées (cette séance seulement).');
+    return println(c.dim('    Les actions dangereuses (⚠) restent à valider ici. /telephone verrouiller pour reprendre la main.'));
+  }
+  if (['verrouiller', 'lock'].includes(sub)) {
+    phoneApprovals = false;
+    return println(c.green('  ✓ ') + 'validations depuis le téléphone coupées : tout se valide sur ce PC');
+  }
+  if (['statut', 'status'].includes(sub)) {
+    const st = phone.status();
+    println(st.running ? c.green('  ● lien téléphone actif') + c.dim(` · ${st.origin}`) : c.dim('  ○ lien téléphone arrêté') + c.dim(' · /telephone pour le démarrer'));
+    println(c.dim(`    validations depuis le téléphone : ${phoneApprovals ? 'autorisées (hors actions dangereuses)' : 'sur ce PC seulement'}`));
+    println(c.dim(`    téléphones mémorisés : ${st.remembered ? 'oui (reconnexion automatique)' : 'non'} · sessions ouvertes : ${st.sessions} · demandes en file : ${st.queue}${st.paused ? ' (en pause)' : ''}`));
+    if (st.running) println(c.dim(`    adresse annoncée pour la reconnexion : ${st.announced ? 'oui' : 'pas encore'}${st.reachable ? '' : ' · adresse pas encore joignable depuis ce PC'}`));
+    return st.lastError ? println(c.yellow('    ' + st.lastError)) : undefined;
+  }
+  if (sub && sub !== 'start' && sub !== 'qr') return println(c.red('  usage : /telephone [stop | oublier | statut | code | autoriser | verrouiller]'));
+  try {
+    if (!phone.running) {
+      ui.spinner.start('tunnel Cloudflare…');
+      try { await phone.start(); } finally { ui.spinner.stop(); }
+    }
+  } catch (e) {
+    if (e?.code === 'ENOENT') {
+      return println(c.red('  ✗ cloudflared est introuvable.') + '\n' + c.dim(`    Installe-le (gratuit, sans compte) : ${IS_WIN ? 'winget install --id Cloudflare.cloudflared' : process.platform === 'darwin' ? 'brew install cloudflared' : 'https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/'}\n    puis rouvre le terminal (autre emplacement : variable FS_CLI_CLOUDFLARED).`));
+    }
+    return println(c.red('  ✗ ' + (e?.message || e)));
+  }
+  const p = phone.pair(), st = phone.status();
+  println();
+  println(c.green('  ✓ Lien téléphone actif') + c.dim(' · tunnel Cloudflare gratuit'));
+  println('  Sur ton téléphone : app France Student → France IDE → « Scanner le QR code »\n');
+  for (const l of qrLines(p.url, { color: ui.COLOR })) println('  ' + l);
+  println();
+  println(`  ${c.dim('Lien :')} ${p.url}`);
+  println(`  ${c.dim('Adresse :')} ${p.origin}   ${c.dim('PIN :')} ${c.accent(p.pin)}`);
+  println(c.dim(`  QR et PIN valables ${Math.round((p.expiresAt - new Date().getTime()) / 60000)} min, usage unique. Ensuite le téléphone se reconnecte tout seul tant que ce PC reste allumé avec fs-cli ouvert.`));
+  println(c.dim('  Le téléphone lit la conversation et envoie des messages (pas de commandes /…). Chaque écriture ou commande demande une validation : le mode « confirmer » est forcé pour ses demandes. Par défaut elle se donne ICI ; /telephone autoriser permet de la donner depuis le téléphone.'));
+  if (!st.reachable) println(c.yellow('  ⚠ l\'adresse ne répond pas encore depuis ce PC : attends quelques secondes avant de scanner.'));
+  println(c.dim('  /telephone stop coupe le tunnel · /telephone oublier révoque les téléphones · /telephone statut'));
+}
+
 async function runInput(text) {
   await handleInput(text);
   for (;;) {
@@ -1789,6 +1855,93 @@ function cycleMode() {
 
 // ── Entrées (interface plein écran ou readline) ───────────────────────────────
 input.on('submit', t => { runInput(t); });
+
+/** Modèle et réflexion proposés à l'app mobile (route /api/ide de src/phonelink.js) : mêmes réglages que /model et /effort. */
+const phoneIdeBridge = {
+  async catalog() {
+    const providerOf = n => (/claude/i.test(n) ? 'Claude' : /gpt/i.test(n) ? 'GPT' : 'Autres');
+    const models = sortedModelIds(AGENTS).map(id => ({ id: Number(id), name: AGENTS[id], provider: providerOf(AGENTS[id]) }));
+    const gpt = /gpt/i.test(modelName());   // seuls les modèles GPT ont un réglage de réflexion
+    let level = '';
+    if (gpt) {
+      const r = await within(requestJson('GET', '/user/instructions', undefined, 4000), 4000, null);
+      level = r?.data?.gptReasoning || '';
+    }
+    return { models, modelId: Number(S.agentId), reasoning: { levels: gpt ? EFFORT_LEVELS : [], level } };
+  },
+  setModel(id) {
+    if (!AGENTS[String(id)]) return false;
+    S.agentId = id; cfg.agentId = id; saveCfg(); saveSession(); refreshPrompt();
+    return true;
+  },
+  async setReasoning(level) {
+    if (!EFFORT_LEVELS.includes(level) || !/gpt/i.test(modelName())) return false;
+    const r = await requestJson('PATCH', '/user/instructions', { gptReasoning: level }).catch(() => ({ status: 0 }));
+    return r.status >= 200 && r.status < 300;
+  },
+};
+
+// ── Lien téléphone (/telephone) : l'app mobile lit cette conversation et y envoie des messages (voir src/phonelink.js) ──
+const phone = createPhoneLink({
+  dir: HOME_DIR,
+  host: {
+    ide: phoneIdeBridge,
+    isBusy: () => busy || holdInput,
+    approvals: () => phoneApprovals,
+    info: () => ({ project: S.projectName !== undefined ? S.projectName : (cfg.fsProject?.name || ''), chatId: S.chatId || null, title: S.title || '' }),
+    backfill: async () => (S.chatId ? transcriptOf(await fetchChat(S.chatId)) : []),
+    interrupt: () => { turnAbort?.abort(); },
+    // un message du téléphone passe par les permissions du PC : mode « confirmer » (écritures et commandes demandées ICI), jamais « tout autoriser »
+    submit: (text, files = []) => {
+      // pièces jointes du téléphone : jointes directement (texte inséré, images envoyées comme images), sans passer par « @chemin »
+      // qui ferait de leur dossier temporaire le dossier cible des fichiers créés
+      for (const fp of files) {
+        try {
+          if (isImagePath(fp)) { if (S.images.length < MAX_IMAGES) S.images.push(fp); }
+          else S.pendingFiles.push(readAttachment(fp));
+        } catch (e) { println(c.yellow('  ⚠ pièce jointe du téléphone illisible : ' + (e?.message || e))); }
+      }
+      phoneMode = { prev: cfg.mode };
+      if (cfg.mode !== 'plan' && cfg.mode !== 'ask') { cfg.mode = 'ask'; S.allow = {}; refreshPrompt(); }   // en mémoire seulement : rien n'est enregistré
+      println(c.accent('\n  📱 depuis le téléphone : ') + ui.clip(text.replace(/\s+/g, ' '), 200));
+      phonePlain = true;
+      input.emit('submit', text);
+    },
+    turnEnded: () => {
+      phonePlain = false;
+      if (phoneMode && cfg.mode === 'ask' && phoneMode.prev !== 'ask') { cfg.mode = phoneMode.prev; S.allow = {}; refreshPrompt(); }
+      phoneMode = null;
+    },
+  },
+});
+ui.tapText((type, d) => phone.onText(type, d));
+input.on('submit', t => phone.recordUser(t));
+for (const kind of ['select', 'askLine']) {     // une validation attendue sur le PC est signalée au téléphone (qui peut y répondre seulement après /telephone autoriser)
+  const original = input[kind]?.bind(input);
+  if (original) input[kind] = async (...args) => {
+    const req = kind === 'select' ? args[0] : null;
+    const title = ui.stripAnsi(String(kind === 'select' ? req?.title : args[0]) || '');
+    const detail = req ? ui.stripAnsi(String(req.detail || '')).replace(/\s+/g, ' ').trim() : '';
+    // demande venue du téléphone : « Oui » (1re option) ou « Non » (dernière) peuvent être donnés depuis le téléphone.
+    // Jamais pour une action dangereuse (titre en ⚠) ni pour un menu qui n'est pas une confirmation.
+    let remote = null;
+    if (req && phoneMode && Array.isArray(req.options) && req.options.length >= 2 && !/^⚠/.test(title) && typeof input.finishSelect === 'function') {
+      remote = {
+        refuseIndex: req.options.length - 1,
+ answer: idx => {
+   const open = input.select_;
+          if (!open || open.title !== req.title) return false;           // pas (encore) la question visible sur le PC
+          if (idx !== 0) phoneAnswered = true;
+          input.finishSelect(idx);
+          println(c.dim('  📱 ' + (idx === 0 ? 'autorisé' : 'refusé') + ' depuis le téléphone'));
+          return true;
+ }
+      };
+    }
+    const end = phone.awaiting(title + (detail ? ' — ' + detail : ''), remote);
+    try { return await original(...args); } finally { end(); }
+  };
+}
 input.on('instant', t => { command(t).catch(e => println(c.red('  ' + (e?.message || e)))); });   // panneau : /usage pendant une réponse (fenêtre, rien dans le fil)
 input.on('interrupt', () => { turnAbort?.abort(); });
 input.on('cycleMode', cycleMode);
@@ -2127,6 +2280,7 @@ async function shutdown(code = 0, { quiet = false } = {}) {
   for (const j of listJobs()) if (j.status === 'running') stopJob(j.id);   // serveurs lancés en arrière-plan : arrêtés avec la session (sinon cachés et oubliés)
   try { await Promise.race([getMcp(S.cwd).closeAll(), new Promise(r => setTimeout(r, 2000))]); } catch {}
   try { input.stop(); } catch {}
+  try { await Promise.race([phone.stop(), new Promise(r => setTimeout(r, 3500))]); } catch {}   // coupe le tunnel et annonce « hors ligne » au téléphone
   if (!quiet) console.log(c.dim('  à bientôt'));
   await new Promise(r => setTimeout(r, 150));                      // laisse les connexions réseau finir de se fermer
   process.exit(code);

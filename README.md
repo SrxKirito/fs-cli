@@ -397,6 +397,18 @@ Le moteur **natif** fonctionne avec les modèles Claude et GPT (pas Gemini). Si 
 
 ---
 
+### Continuer sur ton téléphone (/telephone)
+
+`/telephone` affiche un **QR code** (et un lien + un PIN) : l'app mobile France Student (écran **France IDE → Scanner le QR code**) se connecte alors à ce PC, lit la conversation en cours et peut y envoyer des messages.
+
+- **Tunnel gratuit, sans compte** : fs-cli lance `cloudflared tunnel --url …` (Cloudflare Quick Tunnel). Installe-le une fois : `winget install --id Cloudflare.cloudflared` (Windows), `brew install cloudflared` (Mac) ou le [téléchargement officiel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) (Linux). Autre emplacement : variable `FS_CLI_CLOUDFLARED`. L'adresse change à chaque lancement.
+- **Sans rescanner** : au premier scan, le téléphone mémorise ce PC. Ensuite, quand le PC redémarre le lien, l'adresse du tunnel est annoncée **chiffrée (AES-256-GCM)** sur le service public ntfy.sh ; le téléphone la retrouve et vérifie ce PC par une preuve mutuelle (HMAC) avant d'obtenir un jeton. Le PC doit rester allumé avec fs-cli ouvert, et le panneau France IDE ouvert sur le téléphone.
+- **Validation sur le PC** : un message venu du téléphone est traité comme un simple message de discussion (jamais comme `/commande`, `!shell` ou `# mémoire`). Pour ces tours, le mode **« confirmer »** est forcé : chaque écriture ou commande demande ta validation **sur le PC**, jamais depuis le téléphone (le mode « plan » reste en lecture seule). Le mode d'avant revient à la fin du tour.
+- **Ce que le téléphone ne fait pas** : commandes `/…`, pièces jointes, choix du modèle, historique d'autres projets (ces écrans répondent « non disponible »). Il peut interrompre la réponse en cours.
+- **Commandes** : `/telephone` (démarre et affiche un nouveau QR), `/telephone stop` (coupe le tunnel ; fermer fs-cli le coupe aussi), `/telephone statut`, `/telephone oublier` (révoque tous les téléphones mémorisés), `/telephone code` (code `FS1-…` de la discussion, pour `/fs:reprendre`).
+- **Dans l'app Claude (Desktop) et Claude Code** : `/fs-telephone` (commande `/fs:telephone` avec `fs-cli claude`) affiche le même QR code, avec les mêmes sous-commandes (`stop`, `oublier`, `statut`, `code`). La conversation y est pilotée par Claude, pas par FS-CLI : le téléphone **lit** la discussion en direct (réponses, messages tapés dans Claude, historique du chat France Student), et ce qu'il **écrit** est gardé puis **joint au prochain message** que tu tapes dans Claude (la passerelle ne peut pas réveiller Claude seule). Pas de validation d'actions depuis le téléphone dans ce mode.
+- **Sécurité** : le QR et le PIN valent 10 minutes et ne servent qu'une fois (PIN : 5 essais) ; le serveur local écoute uniquement sur `127.0.0.1`, refuse tout `Host` ou `Origin` inconnu, et bloque une minute après 10 échecs. Les jetons restent en mémoire. L'identité de reconnexion est dans `~/.fs-cli/phonelink.json` (droits 0600) : tous les téléphones mémorisés partagent ce PC, `/telephone oublier` les révoque ensemble. Cloudflare voit le trafic du tunnel et ntfy.sh voit des métadonnées réseau (contenu chiffré) ; aucune garantie de disponibilité de ces services gratuits. Ne partage pas de capture du QR.
+
 ## Commandes
 
 `/help` les liste toutes. Les plus utiles :

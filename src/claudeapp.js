@@ -239,6 +239,7 @@ export const FS_SKILLS = {
   'fs-modele': { description: 'France Student : choisis le modèle qui répond dans cette session, parmi tous ceux de ton compte (Claude, GPT, Ministral). Tape /fs-modele.', body: 'FSCLI-COMMANDE modele $ARGUMENTS\n' },
   'fs-conversations': { description: 'France Student : liste tes conversations du site (ajoute un mot pour filtrer les titres). Tape /fs-conversations.', body: 'FSCLI-COMMANDE conversations $ARGUMENTS\n' },
   'fs-reprendre': { description: 'France Student : continue ici une conversation du site (numéro de /fs-conversations, mot du titre ou identifiant). Tape /fs-reprendre.', body: 'FSCLI-COMMANDE reprendre $ARGUMENTS\n' },
+  'fs-telephone': { description: 'Continuer sur téléphone : QR code pour lire cette discussion sur ton téléphone (France IDE). Ajoute stop, oublier, statut ou code. Tape /fs-telephone.', body: 'FSCLI-COMMANDE telephone $ARGUMENTS\n' },
 };
 
 /** dossiers « skills-plugin/<org>/<compte> » de l'app (un par compte) */

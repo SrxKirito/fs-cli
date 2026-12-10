@@ -19,7 +19,8 @@ import { answerLocally, compactFsInBackground, SUBAGENT_REFUSAL, SUBAGENT_BUSY }
 import { recapOf, quotaState, limitMessage, MESSAGES, isRefusalLoose, errorKind } from './recover.js';
 import { runFsTurn, reconcile, applyReconcile, resultsText } from './fsturn.js';
 import { decodeId } from './ids.js';
-import { fsCommand, pickChats, chatLine, isChatId, pickLabel, pickAnswer, chatDetails, displayTitle } from './fschats.js';
+import { fsCommand, pickChats, chatLine, isChatId, pickLabel, pickAnswer, chatDetails, displayTitle, phoneResumeText, parseResumeCode } from './fschats.js';
+import { createGatewayPhone } from './phone.js';
 import { synthId } from './ids.js';
 import { textCleaner } from '../native.js';
 import { needsWeb, webFor } from '../webneed.js';
@@ -68,6 +69,9 @@ export function createGateway(deps, opts = {}) {
   const live = new Map();                                     // 's:<session|agent>' et 'c:<convId>' → génération en cours
   const seen = new Set();                                     // conversations déjà vues par ce processus
   let disabled = false, unknownBackground = 0;
+  // lien téléphone (/fs-telephone) : créé à la première commande, rien ne tourne avant (voir phone.js)
+  let phoneObj = o.phone || null;
+  const phoneLink = () => (phoneObj ||= createGatewayPhone({ dir, fetchChat: deps.fetchChat }));
   // --fs-conversation : la 1re session principale de ce processus continue une conversation France Student existante
   const attach = o.attachChat?.id ? { id: String(o.attachChat.id), used: false } : null;
   const listed = new Map();                                   // session → dernière liste de /fs:conversations (numéros de /fs:reprendre)
@@ -288,6 +292,7 @@ export function createGateway(deps, opts = {}) {
     }
     const reply = new Reply({ model: body.model, inputTokens: estimateTokens(body), ...replyOpts });
     reply.subscribe(res, cls.stream);
+    if (cls.kind === 'main') phoneObj?.tap(reply);     // lien téléphone actif : le texte de la réponse lui est aussi envoyé
     const entry = { key: delta.key, reply, conv: found, abandon: () => {} };
     live.set('s:' + sessionKey, entry);
     if (found) live.set('c:' + found.id, entry);
@@ -602,6 +607,14 @@ export function createGateway(deps, opts = {}) {
   async function runFsCommand(conv, cmd, reply, avail = new Set()) {
     const key = conv.key || conv.id;
     if (cmd.name === 'usage') return localTurn(conv, reply, await usageText());
+    if (cmd.name === 'telephone') {
+      // nom du projet : --fs-projet ne donne que l'id, on le retrouve dans la liste des projets du compte
+      let project = '';
+      if (o.listProject && typeof deps.listProjects === 'function') {
+        try { project = ((await deps.listProjects()) || []).find(p => p?.id === o.listProject)?.name || ''; } catch {}
+      }
+      return localTurn(conv, reply, await phoneLink().command(cmd.arg, { chatId: conv.chatId, projectName: project }).then(t => { phoneLink().track(conv); return t; }));
+    }
     if (cmd.name === 'modele') return modelCommand(conv, cmd.arg, reply, avail);
     if (cmd.name === 'conversations') {
       // sans mot ni --fs-projet : tes conversations récentes tout de suite (comme le panneau), « 📁 Par projet… » en tête du menu
@@ -618,6 +631,8 @@ export function createGateway(deps, opts = {}) {
       return resumeChat(conv, reply, target);
     }
     if (isChatId(arg)) return resumeChat(conv, reply, { id: arg.toLowerCase(), title: '' });
+    const fromCode = parseResumeCode(arg);   // code « FS1-… » donné par /fs-telephone
+    if (fromCode) return resumeChat(conv, reply, { id: fromCode, title: '' });
     const list = await siteChats();
     if (!Array.isArray(list)) return localTurn(conv, reply, NO_LIST);
     const cands = pickChats(list, arg);
@@ -685,6 +700,8 @@ export function createGateway(deps, opts = {}) {
     // recherche web : GPT cherchait même pour « node --version » (58 réponses sur 97 le 02/12) → proposée à GPT seulement quand le
     // dernier message humain en a besoin (actualité, versions, prix, liens…) ; gardée pour les continuations (résultats d'outils)
     if (u.text) conv.webNeed = needsWeb(u.text);
+    if (cls.kind === 'main') phoneObj?.track(conv);     // le téléphone suit la conversation active ; le message tapé y est montré
+    if (cls.kind === 'main' && u.text) phoneObj?.user(u.text, conv);
     const extras = { web: webFor(o.web, { auto: o.webAuto, openai: agent.provider === 'openai', need: !!conv.webNeed }), date: isoDay(now()), shellTool, forceClaudeMd: !!o.claudeMd };
     if (o.web && !extras.web && !conv.webNoted) { conv.webNoted = true; line({ event: 'web', note: 'GPT : recherche web non proposée (la demande n’en a pas besoin)' }); }
     // tâche de mémoire de Claude Code (extraction après quelques messages, consolidation) : confiée à France Student dans le
@@ -929,6 +946,8 @@ export function createGateway(deps, opts = {}) {
         else extras.notes = [...(extras.notes || []), ...parts];
       }
     }
+    // messages écrits sur le téléphone (/fs-telephone) : joints à ce message de l'utilisateur, retirés une fois l'envoi accepté
+    if (cls.kind === 'main' && u.text && phoneObj) { const pn = phoneObj.pending(); if (pn.length) extras.notes = [...(extras.notes || []), ...pn]; }
     extras.images = await uploadImages(u.images);
 
     // GPT, conversation France Student neuve sans historique à reprendre : la demande seule, sans le contexte de la passerelle.
@@ -1028,7 +1047,7 @@ export function createGateway(deps, opts = {}) {
   }
 
   function finishTurn(conv, result, env, u, shellTool) {
-    if (result.accepted) { conv.attachNext = false; afterSend(conv, env, { claudeMd: u.claudeMd, shellTool }); store.save(conv); maybeCompact(conv); }
+    if (result.accepted) { conv.attachNext = false; afterSend(conv, env, { claudeMd: u.claudeMd, shellTool }); store.save(conv); maybeCompact(conv); phoneObj?.delivered(); }
     return { outcome: result.outcome, chatId: conv.chatId, cache: result.accepted && result.outcome !== 'annulé' };
   }
 
@@ -1081,6 +1100,7 @@ export function createGateway(deps, opts = {}) {
     handle: (req, res) => handleHttp(req, res, { token: o.token, port: null, handlers, log: { line } }),
     /** Arrêt : générations en cours annulées côté FS, état sur disque. */
     async close() {
+      try { await phoneObj?.stop(); } catch {}
       for (const [k, e] of live) {
         if (!k.startsWith('c:') || e.reply.done) continue;
         try { e.abandon(); } catch {}

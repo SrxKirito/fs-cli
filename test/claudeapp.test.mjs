@@ -38,13 +38,13 @@ test('skills du PC rangés dans le dossier de l\'app comme des skills « utilisa
   assert.deepEqual(A.skillsPluginDirs(third), [plugin]);
   const backupDir = path.join(tmp, 'sauvegardes-' + path.basename(third));
   const r = A.installAppSkills(plugin, skills, { now: new Date('2026-11-29T12:00:00Z'), backupDir });
-  assert.deepEqual(r.added.sort(), ['fs-conversations', 'fs-modele', 'fs-reprendre', 'fs-usage', 'long-desc', 'sql-pro']);
+  assert.deepEqual(r.added.sort(), ['fs-conversations', 'fs-modele', 'fs-reprendre', 'fs-telephone', 'fs-usage', 'long-desc', 'sql-pro']);
   assert.deepEqual(r.skipped.map(s => s.name).sort(), ['Nom Invalide', 'frontend-design', 'sans-description']);
   const m = JSON.parse(fs.readFileSync(path.join(plugin, 'manifest.json'), 'utf8'));
   assert.deepEqual(m.skills.find(s => s.name === 'sql-pro'), { skillId: 'sql-pro', name: 'sql-pro', description: 'Requêtes SQL: jointures, index', creatorType: 'user', syncManaged: false, updatedAt: '2026-11-29T12:00:00.000Z', enabled: true });
   assert.equal(m.skills.find(s => s.name === 'long-desc').description, 'Première ligne deuxième ligne');
   assert.equal(m.skills.find(s => s.name === 'frontend-design').creatorType, 'anthropic', 'skill de l\'app intact');
-  assert.equal(m.skills.length, 8);
+  assert.equal(m.skills.length, 9);
   assert.equal(fs.readFileSync(path.join(plugin, 'skills', 'sql-pro', 'references', 'index.md'), 'utf8'), 'ref', 'dossier du skill copié en entier');
   assert.equal(fs.readFileSync(path.join(plugin, 'skills', 'docx', 'SKILL.md'), 'utf8').includes('Word'), true);
   assert.ok(fs.existsSync(r.backup), 'manifest d\'avant sauvegardé');
@@ -54,8 +54,8 @@ test('skills du PC rangés dans le dossier de l\'app comme des skills « utilisa
   // relancé : mis à jour, pas de doublon
   const again = A.installAppSkills(plugin, skills, { now: new Date('2026-11-30T12:00:00Z'), backupDir });
   assert.equal(again.added.length, 0);
-  assert.equal(again.updated.length, 6);
-  assert.equal(JSON.parse(fs.readFileSync(path.join(plugin, 'manifest.json'), 'utf8')).skills.length, 8);
+  assert.equal(again.updated.length, 7);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(plugin, 'manifest.json'), 'utf8')).skills.length, 9);
 });
 
 test('commandes France Student en skills : le corps du skill est le marqueur lu par la passerelle, avec ou sans « $ARGUMENTS » remplacé', () => {

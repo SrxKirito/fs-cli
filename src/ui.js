@@ -67,6 +67,10 @@ export const currentSink = () => sink;                               // /team en
 /** Événement structuré pour le panneau VS Code (équipe d'agents…) : sans effet dans le terminal. */
 export function emit(type, data = {}) { if (sink?.event) try { sink.event(type, data); } catch {} }
 export const hasEvents = () => !!sink?.event;
+/** Écoute passive du texte de l'assistant (lien téléphone) : markdown brut, sans rien changer à l'affichage. fn(type, texte) · renvoie la fonction qui l'arrête. */
+const textTaps = new Set();
+export function tapText(fn) { textTaps.add(fn); return () => textTaps.delete(fn); }
+const tapped = (type, d) => { for (const fn of textTaps) try { fn(type, d); } catch {} };
 
 /** Une ligne de tâche (symboles en texte, jamais en émoji) : ☐ à faire · ◐ en cours (gras) · ☒ fait (barré, grisé). */
 export function taskLine(state, text) {
@@ -244,6 +248,7 @@ export class MdStream {
     this.collapse = collapse; this.onCode = onCode; this.codeLines = 0; this.codeName = '';
   }
   push(t) {
+    if (textTaps.size) { const d0 = sanitize(t); if (d0) tapped('text', d0); }
     if (sink?.event) { const d = sanitize(t); if (d) sink.event('text', { delta: d }); return; }   // panneau VS Code : markdown brut, rendu là-bas
     this.buf += sanitize(t);
     let i;
@@ -259,6 +264,7 @@ export class MdStream {
     this.buf = '';
   }
   finish() {
+    if (textTaps.size) tapped('textEnd', '');
     if (sink?.event) { sink.event('textEnd'); return; }
     this.flushLine();
     if (this.tableRows) this.flushTable();

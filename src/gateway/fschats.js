@@ -34,12 +34,42 @@ export function pickAnswer(result) {
 }
 
 export const isChatId =s => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(s || '').trim());
+// « Continuer sur téléphone » : un code de reprise qui désigne une discussion France Student.
+// Le code ne contient ni jeton ni secret : le téléphone doit être connecté au même compte.
+export const RESUME_PREFIX = 'FS1-';
+/** code de reprise d'une discussion (« FS1-<chatId> ») ; '' si l'id n'est pas valide */
+export const resumeCode = chatId => (isChatId(chatId) ? RESUME_PREFIX + String(chatId).trim().toLowerCase() : '');
+/** id d'une discussion à partir d'un code « FS1-… » (casse et espaces tolérés) ; '' si ce n'est pas un code valide */
+export function parseResumeCode(text) {
+  const m = String(text || '').trim().match(/^FS1-(.+)$/i);
+  return m && isChatId(m[1]) ? m[1].trim().toLowerCase() : '';
+}
+/**
+ * Texte de /fs-telephone (Claude, markdown) et de /telephone (terminal, texte brut) : une seule fonction pour les deux.
+ * Sans discussion enregistrée sur France Student, il n'y a rien à reprendre : message d'attente.
+ */
+export function phoneResumeText({ chatId, project = '' } = {}, { markdown = false } = {}) {
+  const code = resumeCode(chatId);
+  if (!code) return 'Envoie d’abord un message dans cette discussion pour qu’elle soit enregistrée sur France Student.';
+  const name = String(project || '').replace(/\s+/g, ' ').trim();
+  const mark = s => (markdown ? `\`${s}\`` : s);
+  return [
+    ...(markdown ? ['### Continuer sur téléphone', ''] : []),
+    ...(name ? [`Projet : ${name}`, ''] : []),
+    `Code de reprise : ${mark(code)}`,
+    '',
+    'Ce code identifie la discussion : il ne connecte pas à ton compte. Utilise le même compte France Student sur ton téléphone.',
+    'Si ton app mobile ne propose pas encore la saisie de code, retrouve ce fil dans son historique France Student.',
+    `Sur ce PC, ${mark('/fs:reprendre ' + code)} rouvre aussi cette discussion à partir du code.`,
+  ].join('\n');
+}
+
 
 /** Marqueur posé par les commandes du plugin de session (commands/*.md) : « FSCLI-COMMANDE <nom> <arguments> ». */
 export const COMMAND_MARK = 'FSCLI-COMMANDE';
 export function fsCommand(text) {
   const t = String(text || '');
-  const m = t.match(/FSCLI-COMMANDE (conversations|reprendre|usage|modele)\b[ \t]*([^\n]*)/);
+  const m = t.match(/FSCLI-COMMANDE (conversations|reprendre|usage|modele|telephone)\b[ \t]*([^\n]*)/);
   if (!m) return null;
   // commande lancée comme skill dans l'app Claude : « $ARGUMENTS » peut rester tel quel, les arguments suivent alors sur une
   // ligne « ARGUMENTS: … » ajoutée par l'app
@@ -81,6 +111,14 @@ export function pluginFiles(version = '0.0.0') {
       'description: Budget de chat France Student restant (%) et nouvelles conversations du jour · FS-CLI',
       '---',
       `${COMMAND_MARK} usage`,
+      '',
+    ].join('\n'),
+    'commands/telephone.md': [
+      '---',
+      'description: QR code pour lire cette discussion sur ton téléphone (France IDE) · FS-CLI',
+      'argument-hint: [stop | oublier | statut | code]',
+      '---',
+      `${COMMAND_MARK} telephone $ARGUMENTS`,
       '',
     ].join('\n'),
   };
