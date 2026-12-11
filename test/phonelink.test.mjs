@@ -492,6 +492,67 @@ test('ui.tapText : le téléphone reçoit le markdown brut, l\'affichage ne chan
   assert.doesNotThrow(() => { const s = ui.tapText(() => { throw new Error('écouteur cassé'); }); new ui.MdStream().push('x\n'); s(); }, 'un écouteur qui plante ne casse pas l\'affichage');
 });
 
+test('ui.tapEvents : réflexion, outil, sortie, diff et fin de demande, sans sink et seulement si demandé', () => {
+  const got = []; let wanted = false;
+  const stop = ui.tapEvents((type, d) => got.push([type, d]), () => wanted);
+  ui.toolHeader('edit_file', 'src/a.js'); ui.toolDone(true);
+  assert.deepEqual(got, [], 'lien téléphone éteint : rien n\'est calculé ni envoyé');
+  wanted = true;
+  ui.toolHeader('edit_file', 'src/a.js'); ui.toolBody('ok\n'); ui.toolDone(false); ui.rememberThinking('hum'); ui.turnReport({ secs: 2, tokensOut: 30 });
+  const diff = ui.diffView('a\nb\nc', 'a\nB\nc');
+  assert.deepEqual(got.map(g => g[0]), ['tool', 'toolOutput', 'toolDone', 'thinking', 'done', 'diff']);
+  assert.deepEqual(got[0][1], { name: 'edit_file', label: 'Update', detail: 'src/a.js' });
+  assert.deepEqual(got[1][1], { text: 'ok', error: false }); assert.deepEqual(got[2][1], { ok: false });
+  assert.deepEqual(got[4][1], { secs: 2, tokensOut: 30 });
+  assert.deepEqual(diff, { removed: 1, added: 1 }, 'la valeur renvoyée à l\'appelant ne change pas');
+  assert.equal(got[5][1].added, 1); assert.equal(got[5][1].removed, 1);
+  assert.deepEqual(got[5][1].lines.map(l => l && [l.t, l.line]), [[' ', 'a'], ['-', 'b'], ['+', 'B'], [' ', 'c']]);
+  stop();
+});
+
+test('travail de l\'agent : réflexion, outils, modification, durée et tokens vus par le téléphone', async () => {
+  const { link, host, clock } = setup(); host.tokensNow = 0; host.tokens = () => host.tokensNow; await link.start();
+  try {
+    const { json: { token } } = await pairPhone(link, { remember: false });
+    const state = async () => (await call(link, '/api/state', { token, body: {} })).json;
+    link.onEvent('tool', { name: 'read_file', label: 'Read', detail: 'x' });
+    assert.equal((await state()).history.some(e => e.type === 'tool'), false, 'PC au repos : aucun outil ne s\'invente');
+
+    host.busy = true; link.tick(); link.recordUser('Corrige le bug');
+    clock.t += 2000; link.onEvent('thinking', { delta: 'Je regarde ' }); link.onEvent('thinking', { delta: 'le fichier.' });
+    clock.t += 3000;
+    let st = await state();
+    assert.equal(st.work.active, true); assert.equal(st.work.thinking, true); assert.equal(st.work.elapsedMs, 5000); assert.equal(st.work.thinkMs, 5000);
+    assert.equal(st.history.some(e => e.type === 'reason'), false, 'la réflexion s\'affiche quand elle est terminée');
+
+    link.onEvent('tool', { name: 'read_file', label: 'Read', detail: 'src/a.js' });
+    clock.t += 1000; link.onEvent('toolDone', { ok: true });
+    link.onEvent('tool', { name: 'edit_file', label: 'Update', detail: 'src/a.js' });
+    st = await state();
+    assert.deepEqual(st.history.filter(e => e.type === 'tool').map(e => [e.name, e.arg, e.tool, e.status]), [['Read', 'src/a.js', 'read_file', 'done'], ['Update', 'src/a.js', 'edit_file', 'running']]);
+    assert.deepEqual(st.history.find(e => e.type === 'reason'), { type: 'reason', text: 'Je regarde le fichier.', ms: 3000 });
+    assert.equal(st.work.thinking, false); assert.equal(st.work.thinkMs, 5000, 'durée de réflexion figée au premier outil');
+
+    clock.t += 1000; link.onEvent('toolDone', { ok: true });
+    link.onEvent('diff', { added: 1, removed: 1, lines: [{ t: '-', n: 3, line: 'a' }, null, { t: '+', n: 3, line: 'b' }, { t: '?', n: 'x', line: 'c' }] });
+    link.onEvent('toolOutput', { text: 'ligne 1\nligne 2', error: false });
+    host.tokensNow = 420; link.tick();
+    st = await state();
+    const edit = st.history.filter(e => e.type === 'tool')[1];
+    assert.equal(edit.status, 'done'); assert.equal(edit.ms, 1000);
+    assert.deepEqual(edit.diff, { added: 1, removed: 1, lines: [{ t: '-', n: 3, line: 'a' }, null, { t: '+', n: 3, line: 'b' }, { t: ' ', n: 0, line: 'c' }] });
+    assert.deepEqual(edit.lines, ['ligne 1', 'ligne 2']);
+    assert.equal(st.work.tokens, 420); assert.equal(st.work.exact, false);
+
+    link.onEvent('done', { secs: 7, tools: 2, tokensIn: 100, tokensOut: 512 });
+    host.tokensNow = 0; host.busy = false; clock.t += 1000; link.tick();
+    st = await state();
+    assert.deepEqual(st.work, { active: false, elapsedMs: 8000, thinking: false, thinkMs: 5000, tokens: 512, exact: true });
+    clock.t += 60_000;
+    assert.equal((await state()).work.elapsedMs, 8000, 'la durée ne grandit plus quand la demande est finie');
+  } finally { await finish(link); }
+});
+
 test('QR : versions, repères, tables de correction, rendu terminal', () => {
   for (const ecc of ['L', 'M']) for (let v = 1; v <= MAX_VERSION; v++) assert.equal(layout(v, ecc).total, [0, 26, 44, 70, 100, 134, 172, 196, 242, 292, 346][v], `${ecc}${v}`);
   assert.equal(qrMatrix('a'.repeat(17)).version, 1); assert.equal(qrMatrix('a'.repeat(18)).version, 2);
@@ -508,4 +569,57 @@ test('QR : versions, repères, tables de correction, rendu terminal', () => {
   assert.equal(color.length, Math.ceil((n + 4) / 2)); assert.equal(plain.length, color.length);
   assert.ok(color.every(l => l.startsWith('\x1b[30;47m') && l.endsWith('\x1b[0m')), 'noir sur blanc quel que soit le thème du terminal');
   assert.ok(plain.every(l => !l.includes('\x1b') && [...l].length === n + 4));
+});
+
+test('commandes du téléphone : lancées par le PC, sortie dans la conversation, refus clairs, liste proposée à l\'app', async () => {
+  const { link, host } = setup(); await link.start();
+  const ran = [];
+  host.commandInfo = () => [{ name: '/usage', usage: '/usage', desc: 'quota' }, { name: '/undo', usage: '/undo', desc: 'annuler' }, { name: '/quit', usage: '/quit', desc: 'quitter' }];
+  host.command = async text => { ran.push(text); return text === '/boom' ? Promise.reject(new Error('échec simulé')) : 'Quota : 12 / 50\nRéinitialisé à 8 h'; };
+  try {
+    const { json: { token } } = await pairPhone(link, { remember: false });
+    const send = prompt => call(link, '/api/tasks', { token, body: { prompt, mode: 'agent', attachments: [] } });
+    const state = async () => (await call(link, '/api/state', { token, body: {} })).json;
+    assert.deepEqual((await state()).commands.map(c => [c.name, c.level]), [['/usage', 'free'], ['/undo', 'locked']]);
+    // une commande permise
+    assert.equal((await send('/usage')).status, 200);
+    await until(() => ran.length === 1);
+    await until(async () => (await state()).history.some(e => e.type === 'assistant'));
+    let st = await state();
+    assert.deepEqual(ran, ['/usage']); assert.deepEqual(host.submitted, [], 'une commande n\'est jamais envoyée au modèle');
+    assert.equal(st.history[0].type, 'user'); assert.equal(st.history[0].text, '/usage');
+    assert.match(st.history[1].text, /^\*\*\/usage\*\*\n\n```text\nQuota : 12 \/ 50\nRéinitialisé à 8 h\n```$/);
+    assert.deepEqual(st.queue.tasks, [], 'file vidée');
+    // refus immédiat, avec la raison, rien n'est lancé
+    const refused = await send('/quit'); assert.equal(refused.status, 400); assert.match(refused.json?.error || refused.json?.message || refused.text || '', /pas disponible depuis le téléphone/);
+    const locked = await send('/undo'); assert.equal(locked.status, 400);
+    assert.equal((await send('!dir')).status, 400);
+    assert.equal((await send('/usage', )).status, 200);   // une pièce jointe + commande est refusée
+    await until(() => ran.length === 2);
+    assert.equal((await call(link, '/api/tasks', { token, body: { prompt: '/usage', attachments: [{ name: 'a.txt', kind: 'file', data: 'eA==' }] } })).status, 400);
+    // après /telephone autoriser : /undo passe
+    host.allow = true;
+    assert.deepEqual((await state()).commands.map(c => c.level), ['free', 'confirmed']);
+    assert.equal((await send('/undo')).status, 200); await until(() => ran.length === 3);
+    // une commande qui échoue : erreur montrée, la file continue
+    host.allow = false;
+    host.command = async text => { ran.push(text); throw new Error('échec simulé'); };
+    assert.equal((await send('/usage')).status, 200);
+    await until(async () => (await state()).history.some(e => e.type === 'error' && e.name === 'Commande en échec'));
+    assert.deepEqual((await state()).queue.tasks, []);
+    // pendant que le PC travaille, la commande attend son tour
+    host.command = async text => { ran.push(text); return 'ok'; };
+    host.busy = true; const before = ran.length;
+    await send('/usage'); await sleep(60); assert.equal(ran.length, before, 'le PC est occupé : la commande attend');
+    host.busy = false; await until(() => ran.length === before + 1);
+  } finally { await finish(link); }
+});
+
+test('hôte sans commandes (ancien main.js) : « / » toujours refusé, pas de liste', async () => {
+  const { link, host } = setup(); host.busy = true; await link.start();
+  try {
+    const { json: { token } } = await pairPhone(link, { remember: false });
+    assert.equal((await call(link, '/api/tasks', { token, body: { prompt: '/usage' } })).status, 400);
+    assert.deepEqual((await call(link, '/api/state', { token, body: {} })).json.commands, []);
+  } finally { await finish(link); }
 });

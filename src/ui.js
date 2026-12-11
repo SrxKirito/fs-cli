@@ -71,6 +71,14 @@ export const hasEvents = () => !!sink?.event;
 const textTaps = new Set();
 export function tapText(fn) { textTaps.add(fn); return () => textTaps.delete(fn); }
 const tapped = (type, d) => { for (const fn of textTaps) try { fn(type, d); } catch {} };
+/** Écoute passive des événements structurés (lien téléphone) : mêmes données que pour le panneau VS Code, sans rien changer à l'affichage.
+ *  fn(type, données) avec type = thinking · tool · toolOutput · toolDone · diff · done · renvoie la fonction qui l'arrête. */
+const eventTaps = new Set();
+export function tapEvents(fn, when = () => true) { const tap = { fn, when }; eventTaps.add(tap); return () => eventTaps.delete(tap); }   // when() : n'écoute que si vrai (lien téléphone démarré)
+const eventsWanted = () => { for (const tap of eventTaps) if (tap.when()) return true; return false; };
+const tappedEvent = (type, data) => { for (const tap of eventTaps) try { if (tap.when()) tap.fn(type, data); } catch {} };
+/** Fin d'une demande (durée, outils, tokens) : mêmes chiffres que la ligne « ✻ Terminé en … ». */
+export function turnReport(data) { if (eventsWanted()) tappedEvent('done', data); }
 
 /** Une ligne de tâche (symboles en texte, jamais en émoji) : ☐ à faire · ◐ en cours (gras) · ☒ fait (barré, grisé). */
 export function taskLine(state, text) {
@@ -139,7 +147,23 @@ export function rawOut(s) {
   if (IN_TEST_FILE && !Object.hasOwn(process.stdout, 'write')) return true;
   return process.stdout.write(s);
 }
+/**
+ * Copie ce qui s'affiche pendant fn() (commande lancée depuis le téléphone). L'affichage du PC ne change pas.
+ * → { result, text } : text = sortie sans codes couleur, au plus `max` caractères (la fin est gardée si trop long)
+ */
+let captured = null;
+export async function captureOutput(fn, max = 6000) {
+  const mine = [], before = captured;
+  captured = mine;
+  let result, error = null;
+  try { result = await fn(); } catch (e) { error = e; } finally { captured = before; }
+  let text = stripAnsi(mine.join('')).replace(/\r/g, '').replace(/\n{3,}/g, '\n\n').replace(/\s+$/, '').replace(/^\n+/, '');
+  if (text.length > max) text = '…\n' + text.slice(-max);
+  if (error) throw Object.assign(error, { captured: text });
+  return { result, text };
+}
 export function out(s) {
+  if (captured) captured.push(String(s));
   if (sink) {
     if (cell && !committing) commitAction();                         // autre texte (réponse du modèle…) : l'action en cours passe d'abord dans l'historique
     sink.print(s); return;
@@ -450,7 +474,7 @@ const EXPLORE = new Set(['read_file', 'list_dir', 'grep', 'glob']);
 const expandable = [];                                               // [{ title, lines }] : contenus coupés à l'écran, gardés en entier
 let thinking = '';
 function remember(title, lines) { expandable.push({ title, lines }); if (expandable.length > 20) expandable.shift(); }
-export function rememberThinking(d) { if (sink?.event && d) sink.event('thinking', { delta: sanitize(d) }); thinking += d; if (thinking.length > 200_000) thinking = thinking.slice(-200_000); }
+export function rememberThinking(d) { if (eventsWanted() && d) tappedEvent('thinking', { delta: sanitize(d) }); if (sink?.event && d) sink.event('thinking', { delta: sanitize(d) }); thinking += d; if (thinking.length > 200_000) thinking = thinking.slice(-200_000); }
 export function resetThinking() { thinking = ''; }
 export const thinkingLength = () => thinking.trim().length;
 /** Découpe une ligne en morceaux de `width` caractères au plus, de préférence sur un espace (rien n'est perdu). */
@@ -540,6 +564,7 @@ export function commitAction() {
 
 export function toolHeader(name, summary = '') {
   const { tag, label, detail } = describeAction(name, summary);
+  if (eventsWanted()) tappedEvent('tool', { name: sanitize(String(name || '')), label, detail: detail.slice(0, 300) });
   if (sink?.event) { lastExplore = EXPLORE.has(name); sink.event('tool', { name: sanitize(String(name || '')), tag, label, detail: sanitize(detail), raw: sanitize(String(summary || '')).slice(0, 8000), explore: lastExplore }); return; }
   if (!sink) { println(); println(headLine(c.green('●'), tag, label, detail)); return; }     // sans interface plein écran : direct
   const explore = EXPLORE.has(name);
@@ -551,6 +576,7 @@ export function toolHeader(name, summary = '') {
 
 /** Fin d'exécution de l'action en cours : couleur de la puce. Renvoie false si son résultat doit rester masqué (exploration réussie). */
 export function toolDone(ok) {
+  if (eventsWanted()) tappedEvent('toolDone', { ok: !!ok });
   if (sink?.event) { sink.event('toolDone', { ok: !!ok }); return lastExplore ? !ok : true; }
   if (!cell) return true;
   if (cell.kind === 'explore') {
@@ -564,6 +590,7 @@ export function toolDone(ok) {
 }
 
 export function toolBody(text, { max = 8, error = false } = {}) {
+  if (eventsWanted()) { const t = sanitize(text).replace(/\r/g, '').replace(/\n+$/, ''); if (t) tappedEvent('toolOutput', { text: t.slice(0, 20000), error }); }
   if (sink?.event) { const t = sanitize(text).replace(/\r/g, '').replace(/\n+$/, ''); if (t) sink.event('toolOutput', { text: t.slice(0, 20000), error }); return; }
   const lines = sanitize(text).replace(/\r/g, '').split('\n');
   while (lines.length && lines[lines.length - 1] === '') lines.pop();
@@ -652,6 +679,7 @@ export function lineDiff(oldStr, newStr) {
 export function diffView(oldStr, newStr, { max = 30, context = 2 } = {}) {
   const ops = lineDiff(oldStr, newStr);
   while (ops.length && ops[ops.length - 1].t === ' ' && ops[ops.length - 1].line === '') ops.pop();   // fin de fichier : pas une ligne
+  if (eventsWanted()) tappedEvent('diff', diffPayload(ops, context));
   if (sink?.event) return diffEvent(ops, context);
   const added = ops.filter(x => x.t === '+').length, removed = ops.filter(x => x.t === '-').length;
   const parts = [added && `${added} ajout${added > 1 ? 's' : ''}`, removed && `${removed} suppression${removed > 1 ? 's' : ''}`].filter(Boolean);
@@ -682,6 +710,11 @@ export function diffView(oldStr, newStr, { max = 30, context = 2 } = {}) {
 
 /** diff envoyé au panneau VS Code : lignes changées + contexte, « null » entre deux zones éloignées */
 function diffEvent(ops, context) {
+  const payload = diffPayload(ops, context);
+  sink.event('diff', payload);
+  return { added: payload.added, removed: payload.removed };
+}
+function diffPayload(ops, context) {
   const added = ops.filter(x => x.t === '+').length, removed = ops.filter(x => x.t === '-').length;
   const keep = new Set();
   ops.forEach((x, i) => { if (x.t !== ' ') for (let k = Math.max(0, i - context); k <= Math.min(ops.length - 1, i + context); k++) keep.add(k); });
@@ -691,8 +724,7 @@ function diffEvent(ops, context) {
     if (last >= 0 && i > last + 1) lines.push(null);
     const x = ops[i]; lines.push({ t: x.t, n: x.t === '-' ? x.o : x.n, line: sanitize(x.line).slice(0, 400) }); last = i;
   }
-  sink.event('diff', { added, removed, lines });
-  return { added, removed };
+  return { added, removed, lines };
 }
 
 // ── Boîte / bannière ──────────────────────────────────────────────────────────

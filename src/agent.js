@@ -415,6 +415,7 @@ export async function runAgent(S, userText, { signal, ask, bare, choose = null, 
       ctxBit = ' · ' + (p >= 80 ? c.red : p >= 60 ? c.yellow : c.dim)(`ctx ${p}%`);
     }
   }
+  ui.turnReport({ secs: secsN, tools: nTools, tokensIn, tokensOut });
   ui.println('\n' + c.dim(`  ✻ Terminé en ${bits.join(' · ')}`) + ctxBit);
   if (cfg.sound && secsN > 3) process.stdout.write('\x07');
   return { hitLimit: false };

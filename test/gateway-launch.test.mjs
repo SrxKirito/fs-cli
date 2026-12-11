@@ -11,7 +11,7 @@ const L = await import('../src/gateway/launch.js');
 const { cfg, HOME_DIR } = await import('../src/config.js');
 const { createModels } = await import('../src/gateway/models.js');
 const { WHATS_NEW } = await import('../src/whatsnew.js');
-const ALL_NEWS = WHATS_NEW;
+const ALL_NEWS = WHATS_NEW.filter(n => n.version !== '3.64.7');   // 3.64.7 (téléphone) : vérifiée dans test/phonecmd.test.mjs
 
 const CLI = fs.readFileSync(new URL('../main.js', import.meta.url), 'utf8');
 const tick = () => new Promise(r => setImmediate(r));

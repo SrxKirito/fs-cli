@@ -1,6 +1,10 @@
 // « Quoi de neuf » : affiché à l'accueil du terminal et du panneau, en entier avec /nouveautes.
 // Une ligne = une nouveauté visible, en mots simples. La version la plus récente en premier.
 export const WHATS_NEW = [
+  { version: '3.64.7', items: [
+    'Téléphone : l’app voit maintenant le travail de l’agent en direct (réflexion, outils, modifications en vert et rouge, durée, tokens), pas seulement le texte',
+    'Téléphone : des commandes /… peuvent être envoyées depuis l’app : /status, /usage, /help… sont toujours permises, /undo, /cd, /remember… seulement après /telephone autoriser, le reste est refusé avec la raison ; leur sortie revient dans la conversation',
+  ] },
   { version: '3.64.6', items: [
     'App Claude : `fs-cli app-install` vérifie que l’app s’est vraiment fermée avant de dire « réussi ». Si elle reste ouverte, elle garde les anciens réglages : l’installation le dit maintenant, avec quoi faire, au lieu d’annoncer 5/5 (vu le 10/12 : diagnostic tout vert, aucune demande reçue par la passerelle)',
     '`fs-cli app-diagnostic` repère l’app ouverte depuis avant l’écriture des réglages (elle ne les lit qu’à son démarrage), même sur une installation d’avant cette version ; `--reparer` la ferme complètement et la rouvre',

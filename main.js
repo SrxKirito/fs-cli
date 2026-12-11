@@ -1806,7 +1806,7 @@ async function telephoneCommand(arg) {
   println(`  ${c.dim('Lien :')} ${p.url}`);
   println(`  ${c.dim('Adresse :')} ${p.origin}   ${c.dim('PIN :')} ${c.accent(p.pin)}`);
   println(c.dim(`  QR et PIN valables ${Math.round((p.expiresAt - new Date().getTime()) / 60000)} min, usage unique. Ensuite le téléphone se reconnecte tout seul tant que ce PC reste allumé avec fs-cli ouvert.`));
-  println(c.dim('  Le téléphone lit la conversation et envoie des messages (pas de commandes /…). Chaque écriture ou commande demande une validation : le mode « confirmer » est forcé pour ses demandes. Par défaut elle se donne ICI ; /telephone autoriser permet de la donner depuis le téléphone.'));
+  println(c.dim('  Le téléphone lit la conversation, envoie des messages et quelques commandes /… (/status, /usage, /help… ; /undo, /cd, /remember… seulement après /telephone autoriser). Chaque écriture ou commande demande une validation : le mode « confirmer » est forcé pour ses demandes. Par défaut elle se donne ICI ; /telephone autoriser permet de la donner depuis le téléphone.'));
   if (!st.reachable) println(c.yellow('  ⚠ l\'adresse ne répond pas encore depuis ce PC : attends quelques secondes avant de scanner.'));
   println(c.dim('  /telephone stop coupe le tunnel · /telephone oublier révoque les téléphones · /telephone statut'));
 }
@@ -1887,6 +1887,16 @@ const phone = createPhoneLink({
   host: {
     ide: phoneIdeBridge,
     isBusy: () => busy || holdInput,
+    tokens: () => ui.liveTokens.count,
+    commandInfo: () => COMMANDS,
+    // commande /… venue du téléphone (déjà vérifiée par src/phonecmd.js) : lancée ici, sortie copiée pour le téléphone, PC occupé le temps qu'elle dure
+    command: async text => {
+      println(c.accent('\n  📱 depuis le téléphone : ') + ui.clip(text.replace(/\s+/g, ' '), 200));
+      busy = true; input.setBusy(true);
+      try { return (await ui.captureOutput(() => command(text))).text; }
+      catch (e) { println(c.red('  ' + (e?.message || e))); throw e; }
+      finally { busy = false; if (!holdInput) input.setBusy(false); refreshPrompt(); }
+    },
     approvals: () => phoneApprovals,
     info: () => ({ project: S.projectName !== undefined ? S.projectName : (cfg.fsProject?.name || ''), chatId: S.chatId || null, title: S.title || '' }),
     backfill: async () => (S.chatId ? transcriptOf(await fetchChat(S.chatId)) : []),
@@ -1915,6 +1925,7 @@ const phone = createPhoneLink({
   },
 });
 ui.tapText((type, d) => phone.onText(type, d));
+ui.tapEvents((type, d) => phone.onEvent(type, d), () => phone.running);
 input.on('submit', t => phone.recordUser(t));
 for (const kind of ['select', 'askLine']) {     // une validation attendue sur le PC est signalée au téléphone (qui peut y répondre seulement après /telephone autoriser)
   const original = input[kind]?.bind(input);

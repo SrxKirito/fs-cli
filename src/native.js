@@ -575,6 +575,7 @@ export async function runNative(S, userText, opts) {
     if (typeof S.ctxPercent === 'number') { const p = Math.round(S.ctxPercent); ctxBit = ' · ' + (p >= 80 ? c.red : p >= 60 ? c.yellow : c.dim)(`ctx ${p}%`); }
     if (budget) ctxBit += ' · ' + (budget.left <= 10 ? c.red : budget.left <= 25 ? c.yellow : c.dim)(`budget ${budgetText(budget.left)}`);   // limite du site qui bloque les messages
   }
+  ui.turnReport({ secs, tools: nTools, requests: nReq, tokensIn: shownIn, tokensOut });
   ui.println('\n' + c.dim(`  ✻ Terminé en ${bits.join(' · ')}`) + ctxBit);
   if (secs > 15 && process.stdout.isTTY) process.stdout.write('\x07');   // tâche longue finie : alerte (la barre des tâches clignote si la fenêtre n'est pas au premier plan)
   if (cfg.sound && secs > 3) process.stdout.write('\x07');

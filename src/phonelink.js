@@ -3,14 +3,15 @@
 //  • tunnel : `cloudflared tunnel --url …` (quick tunnel, sans compte ; l'adresse change à chaque lancement)
 //  • reconnexion sans nouveau scan : l'adresse du tunnel est annoncée chiffrée (AES-256-GCM) sur ntfy.sh ; le téléphone
 //    la retrouve, puis vérifie ce PC par une preuve mutuelle HMAC (/api/identity, /api/resume) avant d'obtenir un jeton.
-// Le téléphone lit la conversation et envoie des messages. Rien d'autre : pas de commande /…, pas de « ! », pas de pièce jointe,
-// aucune validation depuis le téléphone (les permissions se donnent sur le PC).
+// Le téléphone lit la conversation, envoie des messages et quelques commandes /… (liste et conditions dans src/phonecmd.js ;
+// leur sortie revient dans la conversation). Pas de « ! », aucune validation depuis le téléphone sans « /telephone autoriser ».
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { checkCommand, listCommands } from './phonecmd.js';
 
 export const RELAY = 'https://ntfy.sh';    // le client mobile n'accepte que ce service de découverte
 const AAD = 'frst-ide-link-discovery-v1';
@@ -135,8 +136,62 @@ export function createPhoneLink({ dir, host = {}, tunnel = cloudflaredTunnel(), 
   let identity = loadIdentity(file), pairing = null;
   purgeInbox();
   const sessions = new Map(), challenges = new Map(), failures = [];
-  let rev = 1, live = '', lastBusy = false, lastChat = null, paused = false, inflight = null, ownEcho = '', seeding = false;
+  let rev = 1, live = '', lastBusy = false, lastChat = null, paused = false, inflight = null, ownEcho = '', seeding = false, commandBusy = false;
   const history = [], queue = [], waits = [];
+
+  // ── travail de l'agent montré au téléphone : réflexion, outils, modifications, durée et tokens (événements de src/ui.js) ──
+  // Entrées ajoutées à l'historique (l'app ignore les champs qu'elle ne connaît pas) :
+  //   { type: 'reason', text, ms }       réflexion
+  //   { type: 'tool', name, arg, tool, status: 'running'|'done'|'error', ms, lines?, diff? }   action (diff : { added, removed, lines: [{ t, n, line } | null] })
+  // et, dans l'état : work = { active, elapsedMs, thinking, thinkMs, tokens, exact } (tokens estimés pendant le travail, exacts à la fin).
+  const MAX_THINK = 20_000, MAX_TOOL_LINES = 80;
+  const freshTurn = t0 => ({ t0, end: 0, thinkMs: 0, thinkDone: false, tokens: 0, exact: false });
+  let turn = freshTurn(0), thinkBuf = '', thinkStart = 0, lastTool = null, lastToolAt = 0;
+  function thinkEnds() { if (turn.t0 && !turn.thinkDone) { turn.thinkDone = true; turn.thinkMs = Math.max(0, now() - turn.t0); } }
+  function flushThink() {
+    const text = thinkBuf.trim(), ms = thinkStart ? Math.max(0, now() - thinkStart) : 0;
+    thinkBuf = ''; thinkStart = 0;
+    if (text) push({ type: 'reason', text, ms });
+  }
+  function beginTurn() { turn = freshTurn(now()); thinkBuf = ''; thinkStart = 0; lastTool = null; }
+  function onEvent(type, d = {}) {
+    if (!running) return;
+    if (!turn.t0 || turn.end) {       // la demande commence : le suivi (1 s) ne l'a pas encore vue, ses premiers événements ne sont pas perdus
+      if (!host.isBusy?.()) return;
+      beginTurn(); lastBusy = true;
+    }
+    switch (type) {
+      case 'thinking': if (!thinkStart) thinkStart = now(); thinkBuf = (thinkBuf + String(d.delta || '')).slice(-MAX_THINK); break;
+      case 'tool':
+        flushThink(); thinkEnds(); lastToolAt = now();
+        push({ type: 'tool', name: String(d.label || d.name || 'Outil').slice(0, 80), arg: String(d.detail || '').slice(0, 300), tool: String(d.name || '').slice(0, 60), status: 'running' });
+ lastTool = history[history.length - 1]; break;
+      case 'toolOutput':
+        if (lastTool) { lastTool.lines = [...(lastTool.lines || []), ...String(d.text || '').split('\n')].slice(0, MAX_TOOL_LINES); rev++; }
+ break;
+      case 'diff':
+        if (lastTool) {
+   lastTool.diff = { added: Number(d.added) || 0, removed: Number(d.removed) || 0, lines: (Array.isArray(d.lines) ? d.lines : []).slice(0, 200).map(l => (l ? { t: l.t === '+' || l.t === '-' ? l.t : ' ', n: Number(l.n) || 0, line: String(l.line ?? '').slice(0, 400) } : null)) };
+   rev++;
+        }
+ break;
+      case 'toolDone': if (lastTool) { lastTool.status = d.ok ? 'done' : 'error'; lastTool.ms = Math.max(0, now() - lastToolAt); rev++; } break;
+      case 'done': {
+        flushThink(); thinkEnds();
+        const out = Number(d.tokensOut) || 0;
+ if (out > 0) { turn.tokens = out; turn.exact = true; }
+        rev++; break;
+      }
+    }
+  }
+  const workState = () => {
+    const live = !!turn.t0 && !turn.end;
+    return {
+      active: !!host.isBusy?.(), elapsedMs: turn.t0 ? Math.max(0, (turn.end || now()) - turn.t0) : 0,
+      thinking: live && !turn.thinkDone, thinkMs: turn.thinkDone ? turn.thinkMs : live ? Math.max(0, now() - turn.t0) : 0,
+      tokens: turn.tokens, exact: turn.exact,
+    };
+  };
 
   const limited = () => { const t = now(); while (failures.length && failures[0] < t - 60_000) failures.shift(); return failures.length >= 10; };
   const guard = () => { if (limited()) throw fail(429, 'Trop de tentatives. Patiente une minute.'); };
@@ -164,7 +219,8 @@ export function createPhoneLink({ dir, host = {}, tunnel = cloudflaredTunnel(), 
     return {
       revision: String(rev),
       session: { project: String(info.project || info.title || 'Ordinateur connecté').slice(0, 120) },
-      history: entries, live, pending: waits.map(w => w.remote ? { id: w.id, kind: 'confirm', question: 'Autoriser sur le PC ?', prefix: w.text } : { id: w.id, kind: 'info', question: 'Validation requise sur le PC', prefix: w.text }), toolGroups: [],
+      history: entries, live, pending: waits.map(w => w.remote ? { id: w.id, kind: 'confirm', question: 'Autoriser sur le PC ?', prefix: w.text } : { id: w.id, kind: 'info', question: 'Validation requise sur le PC', prefix: w.text }), toolGroups: [], work: workState(),
+      commands: typeof host.command === 'function' ? listCommands(host.commandInfo?.(), { approvals: host.approvals?.() === true }) : [],
       queue: { enabled: !paused, busy: !!host.isBusy?.(), canSteer: false, tasks: queue.map(t => ({ id: t.id, status: t.status, prompt: t.prompt.slice(0, 200) })) },
     };
   };
@@ -172,7 +228,7 @@ export function createPhoneLink({ dir, host = {}, tunnel = cloudflaredTunnel(), 
   /** texte brut de l'assistant (écoute de ui.MdStream) : 'text' = morceau reçu, 'textEnd' = fin du passage */
   function onText(type, delta) {
     if (!running) return;
-    if (type === 'text') { live = (live + String(delta || '')).slice(-MAX_LIVE); rev++; }
+    if (type === 'text') { flushThink(); thinkEnds(); live = (live + String(delta || '')).slice(-MAX_LIVE); rev++; }
     else if (type === 'textEnd') flushLive();
   }
   function recordUser(text) {// message tapé sur le PC (ou envoyé d'ici : déjà noté)
@@ -191,10 +247,34 @@ export function createPhoneLink({ dir, host = {}, tunnel = cloudflaredTunnel(), 
     return () => { if (done) return; done = true; const i = waits.indexOf(item); if (i >= 0) waits.splice(i, 1); rev++; };
   }
 
+  /** commande /… venue du téléphone : revérifiée ici (les autorisations ont pu changer depuis l'envoi), lancée par le PC, sortie remise dans la conversation */
+  async function runCommand(task) {
+    commandBusy = true; task.status = 'running'; rev++;
+    push({ type: 'user', text: task.prompt });
+    try {
+      const verdict = checkCommand(task.prompt, { approvals: host.approvals?.() === true });
+      if (!verdict.ok) { push({ type: 'error', name: 'Commande refusée', text: verdict.reason }); return; }
+      const r = await host.command(task.prompt);
+      const text = String(typeof r === 'string' ? r : r?.text ?? '').replace(/```/g, 'ˋˋˋ').trim().slice(0, MAX_ENTRY - 200);
+      push({ type: 'assistant', text: `**${verdict.command.name === '?' ? 'help' : '/' + verdict.command.name}**\n\n\`\`\`text\n${text || '(rien à afficher)'}\n\`\`\`` });
+    } catch (e) {
+      push({ type: 'error', name: 'Commande en échec', text: String(e?.message || e) });
+    } finally {
+      const i = queue.indexOf(task); if (i >= 0) queue.splice(i, 1);
+      commandBusy = false; rev++;
+    }
+  }
+
   function tick() {
     if (!running) return;
     const busy = !!host.isBusy?.();
-    if (busy !== lastBusy) { lastBusy = busy; if (!busy) flushLive(); rev++; }
+    if (busy !== lastBusy) {
+      lastBusy = busy;
+      if (busy) beginTurn();
+      else { flushLive(); flushThink(); if (turn.t0 && !turn.end) turn.end = now(); }
+      rev++;
+    }
+    if (busy && !turn.exact && host.tokens) { const n = Number(host.tokens()) || 0; if (n !== turn.tokens) { turn.tokens = n; rev++; } }   // tokens en direct (estimés), au rythme du suivi
     const cid = host.info?.().chatId || null;
     if (cid !== lastChat) {         // autre conversation ouverte sur le PC : le fil du téléphone la suit
       const had = lastChat; lastChat = cid;
@@ -210,9 +290,10 @@ export function createPhoneLink({ dir, host = {}, tunnel = cloudflaredTunnel(), 
       }
       return;
     }
-    if (busy || paused) return;
+    if (busy || paused || commandBusy) return;
     const next = queue.find(t => t.status === 'pending');
     if (!next) return;
+    if (next.prompt.startsWith('/') && typeof host.command === 'function') { runCommand(next); return; }
     next.status = 'running'; inflight = { task: next, saw: false, at: now() };
     // pièces jointes : transmises à part (chemins de fichiers temporaires) ; le texte reste celui de l'utilisateur
     const text = next.prompt;
@@ -334,7 +415,13 @@ export function createPhoneLink({ dir, host = {}, tunnel = cloudflaredTunnel(), 
     if (!prompt && !(Array.isArray(b.attachments) && b.attachments.length)) throw fail(400, 'Message vide.');
     if (!prompt) prompt = 'Regarde le ou les fichiers joints.';
     if (prompt.length > MAX_PROMPT) throw fail(413, 'Message trop long.');
-    if (/^[/!]/.test(prompt)) throw fail(400, 'Les commandes (/…) et « ! » ne sont pas disponibles depuis le téléphone : écris un message normal.');
+    if (prompt.startsWith('!')) throw fail(400, 'Les commandes « ! » ne sont pas disponibles depuis le téléphone : écris un message normal.');
+    if (prompt.startsWith('/')) {      // commande du CLI : permise seulement si elle est dans la liste (src/phonecmd.js) ; sinon refus tout de suite, avec la raison
+      if (typeof host.command !== 'function') throw fail(400, 'Les commandes (/…) ne sont pas disponibles avec cette version de FS-CLI : écris un message normal.');
+      if (b.attachments?.length) throw fail(400, 'Une commande ne prend pas de pièce jointe.');
+      const verdict = checkCommand(prompt, { approvals: host.approvals?.() === true });
+      if (!verdict.ok) throw fail(400, verdict.reason);
+    }
     if (queue.length >= MAX_QUEUE) throw fail(409, 'File d’attente pleine : attends la fin des demandes en cours.');
     const task = { id: b64(9), prompt, status: 'pending' };
     if (b.attachments !== undefined && !Array.isArray(b.attachments)) throw fail(400, 'Pièces jointes invalides.');
@@ -458,6 +545,7 @@ export function createPhoneLink({ dir, host = {}, tunnel = cloudflaredTunnel(), 
       try { running = true; await openTunnel(); }
       catch (e) { running = false; await closeServer(); throw e; }
       lastBusy = !!host.isBusy?.(); lastChat = host.info?.().chatId || null;
+      if (lastBusy) beginTurn();
       tickTimer = setInterval(tick, intervalMs); tickTimer.unref?.();
       announceTimer = setInterval(() => { if (origin && identity) announce().catch(() => {}); }, ANNOUNCE_EVERY); announceTimer.unref?.();
       seed();
@@ -497,5 +585,5 @@ export function createPhoneLink({ dir, host = {}, tunnel = cloudflaredTunnel(), 
   /** information affichée au téléphone dans le fil (ex. : « ton message sera joint au prochain message sur le PC ») */
   function notice(name, text) { if (running) push({ type: 'warn', name: String(name || ''), text: String(text || '') }); }
 
-  return { start, stop, forget, pair, status, onText, recordUser, awaiting, notice, tick, get running() { return running; }, get port() { return port; } };
+  return { start, stop, forget, pair, status, onText, onEvent, recordUser, awaiting, notice, tick, get running() { return running; }, get port() { return port; } };
 }
