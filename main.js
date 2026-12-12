@@ -542,7 +542,7 @@ const input = opts.stdio ? new StdioInput({ startBusy: true }) : createInput({
 });
 
 let busy = false, turnAbort = null;
-let phoneApprovals = false, phoneAnswered = false;      // /telephone autoriser : le téléphone peut valider (cette séance seulement, jamais enregistré) · une réponse vient d'y être donnée
+let phoneApprovals = false, phoneDanger = false, phoneAnswered = false;      // /telephone autoriser : le téléphone peut valider (cette séance seulement, jamais enregistré) · /telephone autoriser tout : y compris les actions ⚠ · une réponse vient d'y être donnée
 let phonePlain = false, phoneMode = null;           // message venu du téléphone (traité comme un simple message) · mode de permissions d'avant
 // /plus-tard : demandes programmées (barre du bas : ⏰ heure). Envoi quand aucune réponse n'est en cours, comme si on l'avait tapée.
 const SCHEDULED = createScheduler({
@@ -1769,23 +1769,28 @@ async function telephoneCommand(arg) {
     return println(had ? c.green('  ✓ ') + 'téléphones oubliés : leur accès est révoqué (il faudra scanner un nouveau QR code)' : c.dim('  aucun téléphone mémorisé'));
   }
   if (['autoriser', 'valider', 'allow'].includes(sub)) {
-    phoneApprovals = true;
-    println(c.green('  ✓ ') + 'le téléphone peut maintenant AUTORISER ou REFUSER les écritures et commandes qu\'il a demandées (cette séance seulement).');
-    return println(c.dim('    Les actions dangereuses (⚠) restent à valider ici. /telephone verrouiller pour reprendre la main.'));
+    phoneApprovals = true; phoneDanger = false;
+    println(c.green('  ✓ ') + 'le téléphone peut maintenant AUTORISER ou REFUSER les demandes de sécurité (écritures, commandes, outils), y compris celles affichées sur ce PC (cette séance seulement).');
+    return println(c.dim('    Les actions dangereuses (⚠) restent à valider ici (/telephone autoriser tout pour les inclure). /telephone verrouiller pour reprendre la main.'));
+  }
+  if (['autoriser tout', 'valider tout', 'allow all'].includes(sub)) {
+    phoneApprovals = true; phoneDanger = true;
+    println(c.yellow('  ⚠ ') + 'le téléphone peut maintenant AUTORISER ou REFUSER TOUTES les demandes, actions dangereuses (⚠) comprises (cette séance seulement, « une fois » uniquement : jamais de règle « toujours »).');
+    return println(c.dim('    Toute personne qui contrôle ce téléphone pourra les valider. /telephone verrouiller pour reprendre la main.'));
   }
   if (['verrouiller', 'lock'].includes(sub)) {
-    phoneApprovals = false;
+    phoneApprovals = false; phoneDanger = false;
     return println(c.green('  ✓ ') + 'validations depuis le téléphone coupées : tout se valide sur ce PC');
   }
   if (['statut', 'status'].includes(sub)) {
     const st = phone.status();
     println(st.running ? c.green('  ● lien téléphone actif') + c.dim(` · ${st.origin}`) : c.dim('  ○ lien téléphone arrêté') + c.dim(' · /telephone pour le démarrer'));
-    println(c.dim(`    validations depuis le téléphone : ${phoneApprovals ? 'autorisées (hors actions dangereuses)' : 'sur ce PC seulement'}`));
+    println(c.dim(`    validations depuis le téléphone : ${phoneApprovals ? (phoneDanger ? 'autorisées, actions dangereuses (⚠) comprises' : 'autorisées (hors actions dangereuses)') : 'sur ce PC seulement'}`));
     println(c.dim(`    téléphones mémorisés : ${st.remembered ? 'oui (reconnexion automatique)' : 'non'} · sessions ouvertes : ${st.sessions} · demandes en file : ${st.queue}${st.paused ? ' (en pause)' : ''}`));
     if (st.running) println(c.dim(`    adresse annoncée pour la reconnexion : ${st.announced ? 'oui' : 'pas encore'}${st.reachable ? '' : ' · adresse pas encore joignable depuis ce PC'}`));
     return st.lastError ? println(c.yellow('    ' + st.lastError)) : undefined;
   }
-  if (sub && sub !== 'start' && sub !== 'qr') return println(c.red('  usage : /telephone [stop | oublier | statut | code | autoriser | verrouiller]'));
+  if (sub && sub !== 'start' && sub !== 'qr') return println(c.red('  usage : /telephone [stop | oublier | statut | code | autoriser | autoriser tout | verrouiller]'));
   try {
     if (!phone.running) {
       ui.spinner.start('tunnel Cloudflare…');
@@ -1934,9 +1939,10 @@ for (const kind of ['select', 'askLine']) {     // une validation attendue sur l
     const title = ui.stripAnsi(String(kind === 'select' ? req?.title : args[0]) || '');
     const detail = req ? ui.stripAnsi(String(req.detail || '')).replace(/\s+/g, ' ').trim() : '';
     // demande venue du téléphone : « Oui » (1re option) ou « Non » (dernière) peuvent être donnés depuis le téléphone.
-    // Jamais pour une action dangereuse (titre en ⚠) ni pour un menu qui n'est pas une confirmation.
+    // Aussi pour une demande d'autorisation affichée sur le PC (req.permission) quand /telephone autoriser est actif.
+    // Une action dangereuse (titre en ⚠) seulement après /telephone autoriser tout ; jamais pour un menu qui n'est pas une confirmation.
     let remote = null;
-    if (req && phoneMode && Array.isArray(req.options) && req.options.length >= 2 && !/^⚠/.test(title) && typeof input.finishSelect === 'function') {
+    if (req && (phoneMode || req.permission === true) && Array.isArray(req.options) && req.options.length >= 2 && (phoneDanger || !/^⚠/.test(title)) && typeof input.finishSelect === 'function') {
       remote = {
         refuseIndex: req.options.length - 1,
  answer: idx => {

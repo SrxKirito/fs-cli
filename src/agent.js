@@ -93,7 +93,7 @@ export async function confirm(ask, { title, detail, danger, allowAlways = false,
     else if (alwaysOk) alwaysIdx = options.push(alwaysLabel ? `${YES}, ${alwaysLabel}` : danger ? `${YES}, et ne plus demander (règle enregistrée)` : `${YES}, et ne plus demander pendant cette session`) - 1;
     const noIdx = options.push(NO) - 1;
     const plainTitle = (danger ? '⚠ ' : '') + title.replace(/\x1b\[[0-9;]*m/g, '');
-    const req = { title: plainTitle, detail: detail || '', options, defaultIndex: trustDir ? 1 : danger ? noIdx : 0 };
+    const req = { title: plainTitle, detail: detail || '', options, defaultIndex: trustDir ? 1 : danger ? noIdx : 0, permission: true };   // permission : vraie demande d'autorisation (le téléphone peut y répondre après /telephone autoriser), pas un simple menu
     if (diffy) req.proposal = proposal;
     const idx = await selectHandler(req);
     if (idx === null || !options[idx]) return { allow: false };      // Échap (ou choix invalide) = refuser ; Ctrl+C interrompt le tour (signal) en parallèle
